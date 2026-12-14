@@ -568,48 +568,55 @@ timedatectl
 ## МОДУЛЬ 2. ОРГАНИЗАЦИЯ СЕТЕВОГО АДМИНИСТРИРОВАНИЯ
 
 ### 2.1. Контроллер домена Samba AD DC (BR-SRV) и ввод HQ-CLI
-**Зачем:** централизованное управление пользователями и правами. Пакет `samba-ad-provision` обязателен в Debian 13 (содержит схему AD).
+**Зачем:** централизованное управление пользователями, паролями и правами через Active Directory. Пакет `samba-ad-provision` обязателен в Debian 13 (содержит схему AD). Домен разворачиваем неинтерактивной командой с явным `--realm=AU-TEAM.IRPO`, чтобы не ловить ошибку `No realm set!` при вставке.
 
 **На BR-SRV** *(убедись, что в `/etc/resolv.conf` стоит `nameserver 192.168.100.2`!)*:
 ```bash
-apt install -y samba smbclient winbind libnss-winbind krb5-user net-tools samba-ad-provision
-```
-*Ответы Kerberos:* `AU-TEAM.IRPO` → `br-srv.au-team.irpo` → `br-srv.au-team.irpo`.
+# Ставим пакеты (DEBIAN_FRONTEND=noninteractive пропускает синие окна Kerberos):
+DEBIAN_FRONTEND=noninteractive apt install -y samba smbclient winbind libnss-winbind krb5-user net-tools samba-ad-provision
 
-Развёртывание домена (везде Enter, пароль Administrator: `P@ssword`):
-```bash
-mv /etc/samba/smb.conf /etc/samba/smb.conf.bak
-systemctl stop smbd nmbd winbind samba-ad-dc
-samba-tool domain provision --use-rfc2307 --interactive
+# Останавливаем службы, удаляем дефолтный smb.conf и разворачиваем домен:
+systemctl stop smbd nmbd winbind samba-ad-dc 2>/dev/null || true
+rm -f /etc/samba/smb.conf
+samba-tool domain provision --use-rfc2307 --realm=AU-TEAM.IRPO --domain=AU-TEAM --server-role=dc --dns-backend=SAMBA_INTERNAL --option="dns forwarder = 192.168.100.2" --adminpass='P@ssword'
+
+# Копируем сгенерированный конфиг Kerberos и запускаем службы контроллера домена:
+cp -f /var/lib/samba/private/krb5.conf /etc/krb5.conf
+systemctl unmask samba-ad-dc 2>/dev/null || true
+systemctl enable --now samba-ad-dc
+systemctl restart smbd nmbd winbind samba-ad-dc
 ```
-Политика паролей (мин. 8 символов, блокировка после 5 попыток, сброс через 30 мин), запуск, группа `hq` и 5 пользователей:
+
+Политика паролей (мин. 8 символов, блокировка после 5 попыток, сброс счётчика через 30 мин), создание группы `hq` и 5 пользователей:
 ```bash
 samba-tool domain passwordsettings set --min-pwd-length=8 --account-lockout-threshold=5 --account-lockout-duration=0 --reset-account-lockout-after=30
-systemctl start smbd nmbd winbind samba-ad-dc
-cp /var/lib/samba/private/krb5.conf /etc/krb5.conf
 samba-tool group add hq
 for i in 1 2 3 4 5; do
-  samba-tool user create hquser$i P@ssword
+  samba-tool user create hquser$i 'P@ssword'
   samba-tool group addmembers hq hquser$i
 done
+# Проверка:
+samba-tool group listmembers hq
 ```
 
-**На HQ-CLI** (ввод в домен и ограниченный `sudo` для группы `hq`):
+**На HQ-CLI** (ввод машины в домен, автосоздание `/home` и ограниченный `sudo` для группы `hq`):
 ```bash
-apt install -y realmd sssd sssd-tools libnss-sss libpam-sss adcli packagekit krb5-user samba-common
-```
-*Ответы Kerberos такие же:* `AU-TEAM.IRPO` → `br-srv.au-team.irpo` → `br-srv.au-team.irpo`.
-```bash
-realm join -U administrator au-team.irpo
+DEBIAN_FRONTEND=noninteractive apt install -y realmd sssd sssd-tools libnss-sss libpam-sss adcli packagekit krb5-user samba-common
+echo 'P@ssword' | realm join -U administrator au-team.irpo
 pam-auth-update --enable mkhomedir
 realm permit --all
 nano /etc/sudoers.d/hq-users
 ```
-Вставить (знак `%` в начале обязателен для группы!):
+Вставить в файл (знак `%` в начале обязателен для группы!):
 ```text
 %hq@au-team.irpo ALL=(ALL) /usr/bin/cat, /usr/bin/grep, /usr/bin/id
 ```
-Проверка: `su - hquser1@au-team.irpo` → `sudo id`.
+Выставить правильные права на файл `sudoers` и проверить вход:
+```bash
+chmod 440 /etc/sudoers.d/hq-users
+su - hquser1@au-team.irpo
+# Внутри выполнить: sudo id
+```
 
 ### 2.2. Служба сетевого времени Chrony
 **Зачем:** синхронизация часов всех узлов (критично для Kerberos и логов). ISP раздаёт время со стратумом 5.
