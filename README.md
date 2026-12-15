@@ -260,7 +260,7 @@ ping -c 3 8.8.8.8
 ### 1.5. Локальные учётные записи и беспарольный `sudo`
 **Зачем:** работа под `root` небезопасна; создаём админских пользователей с повышением прав без пароля (`NOPASSWD:ALL`). Если ошибся — удали через `userdel <имя>` и `rm -r /home/<имя>`.
 
-**На HQ-RTR и BR-RTR** (пароль `P@ssword`, остальные поля — Enter):
+**На HQ-RTR и BR-RTR** (пароль `P@ssw0rd`, остальные поля — Enter):
 ```bash
 adduser net_admin
 usermod -aG sudo net_admin
@@ -271,7 +271,7 @@ visudo
 net_admin ALL=(ALL:ALL) NOPASSWD:ALL
 ```
 
-**На HQ-SRV и BR-SRV** (UID `2027`, пароль `P@ssword`):
+**На HQ-SRV и BR-SRV** (UID `2027`, пароль `P@ssw0rd`):
 ```bash
 adduser --uid 2027 sshuser
 usermod -aG sudo sshuser
@@ -389,7 +389,7 @@ systemctl restart networking
 Проверка: с HQ-RTR `ping -c 3 10.10.10.2`, с BR-RTR `ping -c 3 10.10.10.1`.
 
 ### 1.9. Динамическая маршрутизация OSPF — FRR (HQ-RTR, BR-RTR, BR-FW)
-**Зачем:** OSPF (протокол состояния канала) автоматически обменивается маршрутами между офисами HQ и BR через туннель `tun1`. Пароль `P@ssword` защищается хешем MD5.
+**Зачем:** OSPF (протокол состояния канала) автоматически обменивается маршрутами между офисами HQ и BR через туннель `tun1`. Пароль `P@ssw0rd` защищается хешем MD5.
 
 **На всех трёх устройствах (HQ-RTR, BR-RTR, BR-FW):**
 ```bash
@@ -407,7 +407,7 @@ vtysh
 ```text
 conf t
 int tun1
- ip ospf message-digest-key 1 md5 P@ssword
+ ip ospf message-digest-key 1 md5 P@ssw0rd
  exit
 router ospf
  router-id 1.1.1.1
@@ -426,10 +426,10 @@ exit
 ```text
 conf t
 int tun1
- ip ospf message-digest-key 1 md5 P@ssword
+ ip ospf message-digest-key 1 md5 P@ssw0rd
  exit
 int ens4
- ip ospf message-digest-key 1 md5 P@ssword
+ ip ospf message-digest-key 1 md5 P@ssw0rd
  exit
 router ospf
  router-id 2.2.2.2
@@ -446,7 +446,7 @@ exit
 ```text
 conf t
 int ens3
- ip ospf message-digest-key 1 md5 P@ssword
+ ip ospf message-digest-key 1 md5 P@ssw0rd
  exit
 router ospf
  router-id 3.3.3.3
@@ -578,7 +578,7 @@ DEBIAN_FRONTEND=noninteractive apt install -y samba smbclient winbind libnss-win
 # Останавливаем службы, удаляем дефолтный smb.conf и разворачиваем домен:
 systemctl stop smbd nmbd winbind samba-ad-dc 2>/dev/null || true
 rm -f /etc/samba/smb.conf
-samba-tool domain provision --use-rfc2307 --realm=AU-TEAM.IRPO --domain=AU-TEAM --server-role=dc --dns-backend=SAMBA_INTERNAL --option="dns forwarder = 192.168.100.2" --adminpass='P@ssword'
+samba-tool domain provision --use-rfc2307 --realm=AU-TEAM.IRPO --domain=AU-TEAM --server-role=dc --dns-backend=SAMBA_INTERNAL --option="dns forwarder = 192.168.100.2" --adminpass='P@ssw0rd'
 
 # Копируем сгенерированный конфиг Kerberos и запускаем службы контроллера домена:
 cp -f /var/lib/samba/private/krb5.conf /etc/krb5.conf
@@ -592,7 +592,7 @@ systemctl restart smbd nmbd winbind samba-ad-dc
 samba-tool domain passwordsettings set --min-pwd-length=8 --account-lockout-threshold=5 --account-lockout-duration=0 --reset-account-lockout-after=30
 samba-tool group add hq
 for i in 1 2 3 4 5; do
-  samba-tool user create hquser$i 'P@ssword'
+  samba-tool user create hquser$i 'P@ssw0rd'
   samba-tool group addmembers hq hquser$i
 done
 # Проверка:
@@ -602,7 +602,7 @@ samba-tool group listmembers hq
 **На HQ-CLI** (ввод машины в домен, автосоздание `/home` и ограниченный `sudo` для группы `hq`):
 ```bash
 DEBIAN_FRONTEND=noninteractive apt install -y realmd sssd sssd-tools libnss-sss libpam-sss adcli packagekit krb5-user samba-common
-echo 'P@ssword' | realm join -U administrator au-team.irpo
+echo 'P@ssw0rd' | realm join -U administrator au-team.irpo
 pam-auth-update --enable mkhomedir
 realm permit --all
 nano /etc/sudoers.d/hq-users
@@ -659,15 +659,15 @@ nano /etc/ansible/hosts
 ```
 ```text
 [all]
-hq-rtr ansible_host=192.168.100.1 ansible_user=net_admin ansible_password=P@ssword
-hq-srv ansible_host=192.168.100.2 ansible_user=sshuser ansible_password=P@ssword ansible_port=2027
-hq-cli ansible_host=192.168.200.5 ansible_user=sshuser ansible_password=P@ssword
-br-rtr ansible_host=172.16.10.1 ansible_user=net_admin ansible_password=P@ssword
-br-fw ansible_host=172.16.10.2 ansible_user=sshuser ansible_password=P@ssword
+hq-rtr ansible_host=192.168.100.1 ansible_user=net_admin ansible_password=P@ssw0rd
+hq-srv ansible_host=192.168.100.2 ansible_user=sshuser ansible_password=P@ssw0rd ansible_port=2027
+hq-cli ansible_host=192.168.200.5 ansible_user=sshuser ansible_password=P@ssw0rd
+br-rtr ansible_host=172.16.10.1 ansible_user=net_admin ansible_password=P@ssw0rd
+br-fw ansible_host=172.16.10.2 ansible_user=sshuser ansible_password=P@ssw0rd
 
 [all:vars]
 ansible_python_interpreter=/usr/bin/python3.13
-ansible_become_password=P@ssword
+ansible_become_password=P@ssw0rd
 ```
 Проверка: `ansible all -m ping`.
 
@@ -703,7 +703,7 @@ mysql -u root
 Внутри консоли MariaDB:
 ```sql
 CREATE DATABASE webdb;
-CREATE USER 'web'@'localhost' IDENTIFIED BY 'P@ssword';
+CREATE USER 'web'@'localhost' IDENTIFIED BY 'P@ssw0rd';
 GRANT ALL PRIVILEGES ON webdb.* TO 'web'@'localhost';
 FLUSH PRIVILEGES;
 EXIT;
@@ -718,7 +718,7 @@ chmod -R 755 /var/www/html
 rm -f /var/www/html/index.html
 nano /var/www/html/index.php
 ```
-Указать параметры БД: `$servername = "localhost";`, `$username = "web";`, `$password = "P@ssword";`, `$dbname = "webdb";`.
+Указать параметры БД: `$servername = "localhost";`, `$username = "web";`, `$password = "P@ssw0rd";`, `$dbname = "webdb";`.
 ```bash
 systemctl restart apache2
 ```
@@ -767,12 +767,12 @@ samba-tool user list
 Проверка на HQ-CLI: `su - egoff@au-team.irpo`.
 
 ### 3.2. Обратный прокси Nginx и Web-аутентификация (ISP)
-**Зачем:** единая точка входа по доменным именам (`web.au-team.irpo` и `docker.au-team.irpo`) + защита входа логином `WEB` / `P@ssword`.
+**Зачем:** единая точка входа по доменным именам (`web.au-team.irpo` и `docker.au-team.irpo`) + защита входа логином `WEB` / `P@ssw0rd`.
 
 ```bash
 # На ISP
 apt install -y nginx apache2-utils
-htpasswd -bc /etc/nginx/.htpasswd WEB P@ssword
+htpasswd -bc /etc/nginx/.htpasswd WEB P@ssw0rd
 nano /etc/nginx/sites-available/proxy
 ```
 Вставить:
@@ -946,7 +946,7 @@ wget "[https://hndl.urbackup.org/Client/2.5.29/UrBackup%20Client%20Linux%202.5.2
 bash /tmp/urbackup-client.sh
 ```
 **В браузере HQ-CLI (`http://192.168.100.2:55414`):**
-1. Настройки → Пользователи → создать `irpoadmin` / `P@ssword` (Administrator).
+1. Настройки → Пользователи → создать `irpoadmin` / `P@ssw0rd` (Administrator).
 2. Добавить новую группу `irpo`.
 3. Статус → Добавить клиента `192.168.100.2`.
 4. Настройки клиента → Файловые бэкапы → каталог `/etc`, привязать к группе `irpo`, сохранить.
