@@ -677,7 +677,7 @@ ansible_become_password=P@ssw0rd
 ```bash
 # На BR-SRV
 apt install -y docker.io docker-compose
-wget [http://192.168.227.92:8081/Additional.iso](http://192.168.227.92:8081/Additional.iso)
+wget http://192.168.227.92:8081/Additional.iso
 # Извлечь Additional.iso в /root/Additional (через Xarchiver)
 docker image load -i /root/Additional/docker/site_latest.tar
 docker image load -i /root/Additional/docker/mariadb_latest.tar
