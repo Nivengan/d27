@@ -568,23 +568,23 @@ timedatectl
 ## МОДУЛЬ 2. ОРГАНИЗАЦИЯ СЕТЕВОГО АДМИНИСТРИРОВАНИЯ
 
 ### 2.1. Контроллер домена Samba AD DC (BR-SRV) и ввод HQ-CLI
-**Зачем:** централизованное управление пользователями, паролями и правами через Active Directory. Пакет `samba-ad-provision` обязателен в Debian 13 (содержит схему AD). Домен разворачиваем неинтерактивной командой с явным `--realm=AU-TEAM.IRPO`, чтобы не ловить ошибку `No realm set!` при вставке.
+**Зачем:** централизованное управление пользователями, паролями и правами через Active Directory. Пакет `samba-ad-provision` обязателен в Debian 13 (содержит схему AD). Перед развёртыванием отключаем конфликтующие юниты `smbd/nmbd/winbind` и очищаем фаервол, чтобы трафик до `BR-SRV` не отбивался.
 
-**На BR-SRV** *(убедись, что в `/etc/resolv.conf` стоит `nameserver 192.168.100.2`!)*:
+> Перед стартом убедись, что на **BR-SRV** в `/etc/resolv.conf` стоит `nameserver 192.168.100.2`, а пинг с `HQ-CLI` до `172.16.20.2` проходит без потерь.
+
+**На BR-SRV:**
 ```bash
-# Ставим пакеты (DEBIAN_FRONTEND=noninteractive пропускает синие окна Kerberos):
+nft flush ruleset 2>/dev/null || true
 DEBIAN_FRONTEND=noninteractive apt install -y samba smbclient winbind libnss-winbind krb5-user net-tools samba-ad-provision
 
-# Останавливаем службы, удаляем дефолтный smb.conf и разворачиваем домен:
-systemctl stop smbd nmbd winbind samba-ad-dc 2>/dev/null || true
+systemctl disable --now smbd nmbd winbind samba-ad-dc 2>/dev/null || true
 rm -f /etc/samba/smb.conf
+
 samba-tool domain provision --use-rfc2307 --realm=AU-TEAM.IRPO --domain=AU-TEAM --server-role=dc --dns-backend=SAMBA_INTERNAL --option="dns forwarder = 192.168.100.2" --adminpass='P@ssw0rd'
 
-# Копируем сгенерированный конфиг Kerberos и запускаем службы контроллера домена:
 cp -f /var/lib/samba/private/krb5.conf /etc/krb5.conf
 systemctl unmask samba-ad-dc 2>/dev/null || true
 systemctl enable --now samba-ad-dc
-systemctl restart smbd nmbd winbind samba-ad-dc
 ```
 
 Политика паролей (мин. 8 символов, блокировка после 5 попыток, сброс счётчика через 30 мин), создание группы `hq` и 5 пользователей:
@@ -595,28 +595,20 @@ for i in 1 2 3 4 5; do
   samba-tool user create hquser$i 'P@ssw0rd'
   samba-tool group addmembers hq hquser$i
 done
-# Проверка:
 samba-tool group listmembers hq
 ```
 
-**На HQ-CLI** (ввод машины в домен, автосоздание `/home` и ограниченный `sudo` для группы `hq`):
+**На HQ-CLI** *(в `/etc/resolv.conf` должен быть `nameserver 192.168.100.2`)*:
 ```bash
 DEBIAN_FRONTEND=noninteractive apt install -y realmd sssd sssd-tools libnss-sss libpam-sss adcli packagekit krb5-user samba-common
 echo 'P@ssw0rd' | realm join -U administrator au-team.irpo
 pam-auth-update --enable mkhomedir
 realm permit --all
-nano /etc/sudoers.d/hq-users
-```
-Вставить в файл (знак `%` в начале обязателен для группы!):
-```text
-%hq@au-team.irpo ALL=(ALL) /usr/bin/cat, /usr/bin/grep, /usr/bin/id
-```
-Выставить правильные права на файл `sudoers` и проверить вход:
-```bash
+echo '%hq@au-team.irpo ALL=(ALL) /usr/bin/cat, /usr/bin/grep, /usr/bin/id' > /etc/sudoers.d/hq-users
 chmod 440 /etc/sudoers.d/hq-users
-su - hquser1@au-team.irpo
-# Внутри выполнить: sudo id
+realm list
 ```
+Проверка на HQ-CLI: `su - hquser1@au-team.irpo` → внутри выполнить `sudo id` (пароль `P@ssw0rd`).
 
 ### 2.2. Служба сетевого времени Chrony
 **Зачем:** синхронизация часов всех узлов (критично для Kerberos и логов). ISP раздаёт время со стратумом 5.
@@ -640,24 +632,27 @@ chronyc sources
 ### 2.3. Ansible (BR-SRV)
 **Зачем:** централизованное управление и автоматизация без агентов по SSH.
 
-Предварительно поставь `openssh-server` на **HQ-CLI, BR-FW, BR-RTR** и создай `sshuser` с `sudo` на **HQ-CLI** и **BR-FW**.
+Предварительно на **HQ-CLI** и **BR-FW**:
+```bash
+apt install -y openssh-server
+adduser --disabled-password --gecos "" sshuser
+echo 'sshuser:P@ssw0rd' | chpasswd
+usermod -aG sudo sshuser
+echo 'sshuser ALL=(ALL:ALL) NOPASSWD:ALL' > /etc/sudoers.d/sshuser
+chmod 440 /etc/sudoers.d/sshuser
+```
+На **BR-RTR**: `apt install -y openssh-server`.
 
 **На BR-SRV:**
 ```bash
 apt install -y ansible sshpass
 mkdir -p /etc/ansible
-nano /etc/ansible/ansible.cfg
-```
-Вставить:
-```text
+cat << 'EOF' > /etc/ansible/ansible.cfg
 [defaults]
 host_key_checking=False
-```
-Создать инвентарь:
-```bash
-nano /etc/ansible/hosts
-```
-```text
+EOF
+
+cat << 'EOF' > /etc/ansible/hosts
 [all]
 hq-rtr ansible_host=192.168.100.1 ansible_user=net_admin ansible_password=P@ssw0rd
 hq-srv ansible_host=192.168.100.2 ansible_user=sshuser ansible_password=P@ssw0rd ansible_port=2027
@@ -668,23 +663,28 @@ br-fw ansible_host=172.16.10.2 ansible_user=sshuser ansible_password=P@ssw0rd
 [all:vars]
 ansible_python_interpreter=/usr/bin/python3.13
 ansible_become_password=P@ssw0rd
+EOF
+
+ansible all -m ping
 ```
-Проверка: `ansible all -m ping`.
+Проверка: все 5 хостов отвечают `"ping": "pong"`.
 
 ### 2.4. Веб-приложение в Docker (BR-SRV)
-**Зачем:** запуск изолированного стека (сайт + MariaDB) из готовых локальных образов на порту 8080.
+**Зачем:** запуск изолированного стека (сайт + MariaDB) из готовых локальных образов на порту 8080. Образ `Additional.iso` монтируем и копируем прямо в терминале (без Xarchiver).
 
 ```bash
 # На BR-SRV
 apt install -y docker.io docker-compose
-wget http://192.168.227.92:8081/Additional.iso
-# Извлечь Additional.iso в /root/Additional (через Xarchiver)
+wget [http://192.168.227.92:8081/Additional.iso](http://192.168.227.92:8081/Additional.iso) -O /root/Additional.iso
+mkdir -p /mnt/iso /root/Additional /root/testapp
+mount -o loop /root/Additional.iso /mnt/iso
+cp -r /mnt/iso/. /root/Additional/
+umount /mnt/iso
+
 docker image load -i /root/Additional/docker/site_latest.tar
 docker image load -i /root/Additional/docker/mariadb_latest.tar
-docker images
-mkdir -p /root/testapp && cd /root/testapp
 cp /root/Additional/compose.yaml /root/testapp/
-docker compose up -d
+cd /root/testapp && docker compose up -d
 docker ps
 ```
 Проверка с HQ-CLI в браузере: `http://172.16.20.2:8080`.
@@ -695,62 +695,96 @@ docker ps
 ```bash
 # На HQ-SRV
 apt install -y apache2 mariadb-server mariadb-client php8.4 php8.4-mysqli
-wget [http://192.168.227.92:8081/Additional.iso](http://192.168.227.92:8081/Additional.iso)
-# Извлечь Additional.iso в /root/Additional
+wget [http://192.168.227.92:8081/Additional.iso](http://192.168.227.92:8081/Additional.iso) -O /root/Additional.iso
+mkdir -p /mnt/iso /root/Additional
+mount -o loop /root/Additional.iso /mnt/iso
+cp -r /mnt/iso/. /root/Additional/
+umount /mnt/iso
+
 cp /root/Additional/web/dump.sql /tmp/
-mysql -u root
-```
-Внутри консоли MariaDB:
-```sql
-CREATE DATABASE webdb;
-CREATE USER 'web'@'localhost' IDENTIFIED BY 'P@ssw0rd';
-GRANT ALL PRIVILEGES ON webdb.* TO 'web'@'localhost';
-FLUSH PRIVILEGES;
-EXIT;
-```
-Импорт дампа и копирование сайта:
-```bash
+mysql -u root -e "CREATE DATABASE IF NOT EXISTS webdb; CREATE USER IF NOT EXISTS 'web'@'localhost' IDENTIFIED BY 'P@ssw0rd'; GRANT ALL PRIVILEGES ON webdb.* TO 'web'@'localhost'; FLUSH PRIVILEGES;"
 mysql -u root webdb < /tmp/dump.sql
+
 mkdir -p /var/www/html
 cp /root/Additional/web/index.php /root/Additional/web/logo.png /var/www/html/
+rm -f /var/www/html/index.html
+sed -i 's/\$servername = .*/\$servername = "localhost";/' /var/www/html/index.php
+sed -i 's/\$username = .*/\$username = "web";/' /var/www/html/index.php
+sed -i 's/\$password = .*/\$password = "P@ssw0rd";/' /var/www/html/index.php
+sed -i 's/\$dbname = .*/\$dbname = "webdb";/' /var/www/html/index.php
+
 chown -R www-data:www-data /var/www/html
 chmod -R 755 /var/www/html
-rm -f /var/www/html/index.html
-nano /var/www/html/index.php
-```
-Указать параметры БД: `$servername = "localhost";`, `$username = "web";`, `$password = "P@ssw0rd";`, `$dbname = "webdb";`.
-```bash
-systemctl restart apache2
+systemctl enable --now apache2 && systemctl restart apache2
 ```
 Проверка с HQ-CLI: `http://192.168.100.2/`.
 
 ### 2.6. Статический проброс портов DNAT (HQ-RTR и BR-RTR)
 **Зачем:** открываем доступ извне (со стороны ISP) к внутренним веб-приложениям (порт 8080) и SSH серверов (порт 2027).
 
-Открываем `nano /etc/nftables.conf` и добавляем `chain prerouting` внутрь `table ip nat { ... }`:
-* **HQ-RTR:**
-  ```text
-      chain prerouting {
-          type nat hook prerouting priority 0; policy accept;
-          iifname "ens3" tcp dport 8080 dnat to 192.168.100.2:80
-          iifname "ens3" tcp dport 2027 dnat to 192.168.100.2:2027
-      }
-  ```
-* **BR-RTR:**
-  ```text
-      chain prerouting {
-          type nat hook prerouting priority 0; policy accept;
-          iifname "ens3" tcp dport 8080 dnat to 172.16.20.2:8080
-          iifname "ens3" tcp dport 2027 dnat to 172.16.20.2:2027
-      }
-  ```
-На обоих роутерах: `systemctl restart nftables`.  
-Проверка с ISP: `ssh sshuser@172.16.1.2 -p 2027` и `ssh sshuser@172.16.2.2 -p 2027`.
+**На HQ-RTR:**
+```bash
+cat << 'EOF' > /etc/nftables.conf
+#!/usr/sbin/nft -f
+
+flush ruleset
+
+table ip nat {
+    chain prerouting {
+        type nat hook prerouting priority 0; policy accept;
+        iifname "ens3" tcp dport 8080 dnat to 192.168.100.2:80
+        iifname "ens3" tcp dport 2027 dnat to 192.168.100.2:2027
+    }
+    chain postrouting {
+        type nat hook postrouting priority 100; policy accept;
+        meta l4proto { gre, ipip, ospf } counter return
+        masquerade
+    }
+}
+
+table inet filter {
+    chain input { type filter hook input priority filter; }
+    chain forward { type filter hook forward priority filter; }
+    chain output { type filter hook output priority filter; }
+}
+EOF
+nft -f /etc/nftables.conf && systemctl restart nftables
+```
+
+**На BR-RTR:**
+```bash
+cat << 'EOF' > /etc/nftables.conf
+#!/usr/sbin/nft -f
+
+flush ruleset
+
+table ip nat {
+    chain prerouting {
+        type nat hook prerouting priority 0; policy accept;
+        iifname "ens3" tcp dport 8080 dnat to 172.16.20.2:8080
+        iifname "ens3" tcp dport 2027 dnat to 172.16.20.2:2027
+    }
+    chain postrouting {
+        type nat hook postrouting priority 100; policy accept;
+        meta l4proto { gre, ipip, ospf } counter return
+        masquerade
+    }
+}
+
+table inet filter {
+    chain input { type filter hook input priority filter; }
+    chain forward { type filter hook forward priority filter; }
+    chain output { type filter hook output priority filter; }
+}
+EOF
+nft -f /etc/nftables.conf && systemctl restart nftables
+```
+Проверка с ISP: `ssh sshuser@172.16.1.2 -p 2027` и `ssh sshuser@172.16.2.2 -p 2027`; в браузере `http://172.16.1.2:8080` и `http://172.16.2.2:8080`.
 
 ### 2.7. Яндекс Браузер (HQ-CLI)
 Скачать `Yandex.deb` в `/root`:
 ```bash
-apt install -y ./Yandex.deb
+apt install -y /root/Yandex.deb
 yandex-browser-stable --no-sandbox
 ```
 
@@ -759,24 +793,29 @@ yandex-browser-stable --no-sandbox
 ## МОДУЛЬ 3. ЭКСПЛУАТАЦИЯ ОБЪЕКТОВ СЕТЕВОЙ ИНФРАСТРУКТУРЫ
 
 ### 3.1. Импорт пользователей в домен (BR-SRV)
+> Скрипт импортирует ~500 пользователей и работает 5–10 минут — не прерывай его, пока идёт импорт, делай пункты `3.2–3.7` на ISP и HQ-SRV.
+
 ```bash
 cd /root/Additional
 bash import.sh
-samba-tool user list
+samba-tool user list | head -n 20
 ```
 Проверка на HQ-CLI: `su - egoff@au-team.irpo`.
 
 ### 3.2. Обратный прокси Nginx и Web-аутентификация (ISP)
-**Зачем:** единая точка входа по доменным именам (`web.au-team.irpo` и `docker.au-team.irpo`) + защита входа логином `WEB` / `P@ssw0rd`.
+**Зачем:** единая точка входа по доменным именам (`web.au-team.irpo` и `docker.au-team.irpo`) + защита входа логином `WEB` / `P@ssw0rd`. Сразу раскомментируем `server_names_hash_bucket_size 64;` и готовим SSH + папку `/etc/nginx/ssl` для следующего пункта.
 
 ```bash
 # На ISP
-apt install -y nginx apache2-utils
+apt install -y nginx apache2-utils openssh-server
+mkdir -p /etc/nginx/ssl
+echo "PermitRootLogin yes" > /etc/ssh/sshd_config.d/99-root.conf
+systemctl restart ssh
+
 htpasswd -bc /etc/nginx/.htpasswd WEB P@ssw0rd
-nano /etc/nginx/sites-available/proxy
-```
-Вставить:
-```text
+sed -i 's/# server_names_hash_bucket_size 64;/server_names_hash_bucket_size 64;/' /etc/nginx/nginx.conf
+
+cat << 'EOF' > /etc/nginx/sites-available/proxy
 server {
     listen 80;
     server_name web.au-team.irpo;
@@ -797,12 +836,12 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
     }
 }
+EOF
+
+ln -sf /etc/nginx/sites-available/proxy /etc/nginx/sites-enabled/proxy
+nginx -t && systemctl restart nginx
 ```
-Активировать сайт и раскомментировать `server_names_hash_bucket_size 64;` в `nano /etc/nginx/nginx.conf`:
-```bash
-ln -s /etc/nginx/sites-available/proxy /etc/nginx/sites-enabled/
-systemctl restart nginx
-```
+Проверка на HQ-CLI: `http://web.au-team.irpo` (`WEB` / `P@ssw0rd`) и `http://docker.au-team.irpo`.
 
 ### 3.3. Центр сертификации (HQ-SRV) и перевод прокси на HTTPS (ISP)
 **Зачем:** шифруем трафик сайтов по HTTPS с помощью собственного CA (сертификаты на 30 дней с SAN) и добавляем корневой сертификат `ca.crt` в доверенные на HQ-CLI.
@@ -815,22 +854,15 @@ openssl req -newkey rsa:2048 -keyout web.key -out web.csr -nodes -subj "/CN=web.
 openssl x509 -req -in web.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out web.crt -days 30 -sha256 -copy_extensions copy
 openssl req -newkey rsa:2048 -keyout docker.key -out docker.csr -nodes -subj "/CN=docker.au-team.irpo" -addext "subjectAltName=DNS:docker.au-team.irpo"
 openssl x509 -req -in docker.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out docker.crt -days 30 -sha256 -copy_extensions copy
-```
-**На ISP** (подготовка SSH и папки SSL):
-```bash
-apt install -y openssh-server
-mkdir -p /etc/nginx/ssl
-nano /etc/ssh/sshd_config
-# Добавить: PermitRootLogin yes
-systemctl restart ssh
-```
-**На HQ-SRV** (копирование на ISP и HQ-CLI):
-```bash
+
 scp /root/ca/*.crt /root/ca/*.key root@172.16.1.1:/etc/nginx/ssl/
 scp /root/ca/ca.crt sshuser@192.168.200.5:/tmp/
 ```
-**На ISP** (перевод `nano /etc/nginx/sites-enabled/proxy` на порт 443):
-```text
+*(Пароль `root@172.16.1.1` — `Test123`, пароль `sshuser@192.168.200.5` — `P@ssw0rd`.)*
+
+**На ISP** *(перевод прокси на порт 443)*:
+```bash
+cat << 'EOF' > /etc/nginx/sites-available/proxy
 server {
     listen 443 ssl;
     server_name web.au-team.irpo;
@@ -858,10 +890,10 @@ server {
         sub_filter_once off;
     }
 }
-```
-```bash
+EOF
 nginx -t && systemctl restart nginx
 ```
+
 **На HQ-CLI:** в Яндекс Браузере открыть `browser://settings/certificates` → *Локальные сертификаты* → *Установленные вами* → *Импорт* в *Доверенные* (`/tmp/ca.crt`), полностью перезапустить браузер и проверить `https://web.au-team.irpo` и `https://docker.au-team.irpo`.
 
 ### 3.4. Мониторинг `atop` (HQ-SRV)
@@ -870,18 +902,16 @@ nginx -t && systemctl restart nginx
 apt install -y atop
 sed -i 's/^LOGINTERVAL=.*/LOGINTERVAL=420/' /etc/default/atop
 systemctl enable --now atop && systemctl restart atop
-systemctl status atop
+systemctl is-active atop && grep LOGINTERVAL /etc/default/atop
 ```
 
 ### 3.5. Принт-сервер CUPS (HQ-SRV и HQ-CLI)
 **На HQ-SRV:**
 ```bash
 apt install -y cups printer-driver-cups-pdf
-nano /etc/cups/cupsd.conf
-```
-Изменить `Listen localhost:631` на `Listen 0.0.0.0:631`, а внутри `<Location />` добавить `Allow all`.
-```bash
+sed -i 's/^Listen localhost:631/Listen 0.0.0.0:631/' /etc/cups/cupsd.conf
 systemctl enable --now cups && systemctl restart cups
+cupsctl --remote-any --share-printers
 lpstat -p -d
 ```
 **На HQ-CLI:**
@@ -897,17 +927,14 @@ lpstat -d
 mkdir -p /etc/ansible/PC-INFO
 cp /root/Additional/playbook/get_hostname_address.yml /etc/ansible/
 ansible-playbook -i /etc/ansible/hosts /etc/ansible/get_hostname_address.yml
-ls -l /etc/ansible/PC-INFO/
+ls -l /etc/ansible/PC-INFO/ && cat /etc/ansible/PC-INFO/*.yml
 ```
 
 ### 3.7. Защита SSH через `fail2ban` (HQ-SRV)
 **Зачем:** бан IP на 1 минуту после 3 неверных паролей на порту 2027. В Debian 13 обязательны `backend = systemd` и `banaction = nftables-multiport`.
 ```bash
 apt install -y fail2ban
-nano /etc/fail2ban/jail.local
-```
-Вставить:
-```text
+cat << 'EOF' > /etc/fail2ban/jail.local
 [sshd]
 enabled = true
 port = 2027
@@ -915,8 +942,7 @@ backend = systemd
 banaction = nftables-multiport
 maxretry = 3
 bantime = 1m
-```
-```bash
+EOF
 systemctl enable --now fail2ban && systemctl restart fail2ban
 fail2ban-client status sshd
 ```
@@ -924,16 +950,16 @@ fail2ban-client status sshd
 ### 3.8. Резервное копирование UrBackup (HQ-SRV и HQ-CLI)
 **Зачем:** аналог «Кибер Бэкап» — сервер управления на HQ-SRV, узел хранения `/backup` на HQ-CLI (примонтирован через SSHFS).
 
+**На HQ-CLI:**
+```bash
+mkdir -p /backup && chmod 777 /backup
+```
 **На HQ-SRV** *(при запросе пути указать `/backup`)*:
 ```bash
 wget [https://hndl.urbackup.org/Server/latest/urbackup-server_amd64.deb](https://hndl.urbackup.org/Server/latest/urbackup-server_amd64.deb) -O /tmp/urbackup-server.deb
 apt install -y /tmp/urbackup-server.deb sshfs
 ```
-**На HQ-CLI:**
-```bash
-mkdir -p /backup && chmod 777 /backup
-```
-**На HQ-SRV** *(монтирование `/backup` и установка клиента — выбрать вариант 5)*:
+**На HQ-SRV** *(монтирование `/backup` и установка клиента — выбрать вариант `5`)*:
 ```bash
 systemctl stop urbackupsrv
 sshfs sshuser@192.168.200.5:/backup /backup \
@@ -942,6 +968,7 @@ sshfs sshuser@192.168.200.5:/backup /backup \
   -o uid=$(id -u urbackup) \
   -o gid=$(id -g urbackup)
 systemctl start urbackupsrv
+
 wget "[https://hndl.urbackup.org/Client/2.5.29/UrBackup%20Client%20Linux%202.5.29.sh](https://hndl.urbackup.org/Client/2.5.29/UrBackup%20Client%20Linux%202.5.29.sh)" -O /tmp/urbackup-client.sh
 bash /tmp/urbackup-client.sh
 ```
@@ -957,34 +984,31 @@ bash /tmp/urbackup-client.sh
 ## МОДУЛЬ 4. ДИАГНОСТИКА И ОБСЛУЖИВАНИЕ ИНФРАСТРУКТУРЫ
 
 ### 4.1. Тест пропускной способности `iperf3`
-*(При установке отвечать «Нет» на автозапуск демона.)*
 ```bash
 # На HQ-SRV (сервер)
-apt install -y iperf3
+DEBIAN_FRONTEND=noninteractive apt install -y iperf3
 iperf3 -s
 ```
 ```bash
 # На BR-SRV (клиент)
-apt install -y iperf3
+DEBIAN_FRONTEND=noninteractive apt install -y iperf3
 iperf3 -c 192.168.100.2 -t 10 | tee /tmp/speedtest.txt
+cat /tmp/speedtest.txt
 ```
 
 ### 4.2. Планировщик задач Cron (HQ-SRV)
 **Зачем:** ежедневная очистка кэша DNS (перезапуск `dnsmasq`) в 08:00.
 ```bash
-crontab -e
+(crontab -l 2>/dev/null; echo "0 8 * * * systemctl restart dnsmasq") | crontab -
+crontab -l && systemctl is-active cron
 ```
-Выбрать `1` (`nano`) и добавить в конец:
-```text
-0 8 * * * systemctl restart dnsmasq
-```
-Проверка: `crontab -l && systemctl status cron`.
 
 ### 4.3. Автовосстановление FRR через Ansible (BR-SRV)
 ```bash
 wget [http://192.168.227.92:8081/frr_recovery.yml](http://192.168.227.92:8081/frr_recovery.yml) -O /etc/ansible/frr_recovery.yml
 ansible-playbook -i /etc/ansible/hosts /etc/ansible/frr_recovery.yml
 ```
+Проверка на HQ-RTR / BR-RTR / BR-FW: `systemctl is-enabled frr-recovery`.
 
 ### 4.4. Мониторинг процессов `htop` (HQ-SRV)
 ```bash
@@ -996,5 +1020,6 @@ htop
 ### 4.5. Анализ журнала SSH (HQ-SRV)
 ```bash
 journalctl -u ssh | grep "Failed password" > /tmp/failed_logins.txt
-cat /tmp/failed_logins.txt
+ls -l /tmp/failed_logins.txt && cat /tmp/failed_logins.txt
+```
 ```
